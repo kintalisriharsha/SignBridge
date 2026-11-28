@@ -8,4 +8,4 @@ Two-way communication between Indian Sign Language (ISL) users and hearing peopl
 - **Confidence and confirmation:** every recognized sign shows a confidence score and can be confirmed before it is spoken.
 - **Multiple languages** for spoken output.
 
-Built with: HTML/CSS/JavaScript, Three.js (VRM avatar), MediaPipe, Python, FastAPI, TensorFlow/PyTorch.
+Built with: React, Three.js (VRM avatar), MediaPipe, Python, FastAPI, TensorFlow/PyTorch.
