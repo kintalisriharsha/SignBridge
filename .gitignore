@@ -1,0 +1,29 @@
+
+# Python virtual environments
+.venv/
+.venv314/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Environment variables and secrets
+.env
+.env.*
+
+# IDE settings
+.vscode/
+
+# Generated datasets
+backend/data/raw/*
+backend/data/processed/*
+
+# Model files
+backend/models/*.pkl
+backend/models/*.joblib
+
+# Logs and temporary files
+*.log
+.DS_Store
