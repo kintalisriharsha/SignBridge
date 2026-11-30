@@ -13,9 +13,8 @@ COPY requirements.txt .
 
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
+COPY . ./backend/
 
 EXPOSE 8000
 
-# Update this command to match your actual FastAPI entry-point module.
-CMD ["uvicorn", "YOUR_MODULE:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
