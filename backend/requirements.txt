@@ -1,0 +1,16 @@
+
+# SignBridge - Backend Dependencies
+
+# API framework
+fastapi
+uvicorn[standard]
+python-multipart
+
+# Computer vision and hand detection
+opencv-python
+mediapipe
+
+# Data processing and machine learning
+numpy
+pandas
+scikit-learn
