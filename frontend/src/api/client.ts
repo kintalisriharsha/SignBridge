@@ -43,11 +43,12 @@ export async function predictSign(
     }
 
     return (await response.json()) as PredictResult;
-  } catch (error) {
+  }   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
       throw error;
     }
+    // Log for developers only; show nothing to the user.
     console.warn('SignBridge backend unavailable:', error);
-    return { status: 'offline', message: 'Could not reach the backend.' };
+    return { status: 'offline', message: '' };
   }
 }
