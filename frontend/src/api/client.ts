@@ -1,7 +1,7 @@
 import type { LanguageCode } from '../types/signbridge';
 
 // Empty string = same origin; the Vite dev server proxies /api to the backend.
-// Set VITE_API_URL (e.g. http://127.0.0.1:8000) for a separate backend.
+// Set VITE_API_URL (e.g. https://signbridge-gm02.onrender.com) for a separate backend.
 const API_BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/$/, '');
 
 export interface PredictResult {
@@ -21,7 +21,8 @@ export async function predictSign(
   // Backend accepts only: video/webm, video/mp4, video/quicktime.
   // MediaRecorder often reports "video/webm;codecs=vp8", which would get a 415.
   const baseType = (video.type || 'video/webm').split(';')[0];
-  const extension = baseType === 'video/mp4' ? 'mp4' : baseType === 'video/quicktime' ? 'mov' : 'webm';
+  const extension =
+    baseType === 'video/mp4' ? 'mp4' : baseType === 'video/quicktime' ? 'mov' : 'webm';
   const file = new File([video], `sign.${extension}`, { type: baseType });
 
   const form = new FormData();
@@ -43,7 +44,7 @@ export async function predictSign(
     }
 
     return (await response.json()) as PredictResult;
-  }   } catch (error) {
+  } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
       throw error;
     }
