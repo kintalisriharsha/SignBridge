@@ -8,11 +8,10 @@ import { ScreenPreviewBar } from './components/ScreenPreviewBar';
 import { SettingsModal } from './components/SettingsModal';
 import { TranscriptPanel } from './components/TranscriptPanel';
 import { WelcomeModal } from './components/WelcomeModal';
-import { composeSentence } from './api/client';
+import { predictSign, type PredictResult } from './api/client';
 import {
   INITIAL_TRANSCRIPT,
   PAST_CONVERSATIONS,
-  SAMPLE_GLOSS_SEQUENCES,
   SAMPLE_SPEECH_PHRASES,
 } from './data/mockConversations';
 import type {
@@ -31,6 +30,7 @@ import {
 } from './utils/speech';
 
 const STORAGE_ROLE_KEY = 'signbridge_remembered_role';
+const MAX_RECORDING_MS = 3000;
 
 function formatCurrentTime(): string {
   try {
@@ -69,6 +69,9 @@ export default function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isMuted, setIsMuted] = useState<boolean>(false);
 
+  // Message from the backend or camera (model not ready, offline, blocked...)
+  const [notice, setNotice] = useState<string | null>(null);
+
   const [settings, setSettings] = useState<AppSettings>({
     speechRate: 1.0,
     avatarSpeed: 1.0,
@@ -82,14 +85,14 @@ export default function App() {
   const latestRef = useRef({ settings, language, isMuted, entries });
   latestRef.current = { settings, language, isMuted, entries };
 
-  // Incremented whenever a capture is cancelled so late backend replies are ignored.
+  // Incremented whenever a capture starts or is cancelled so late replies are ignored.
   const composeRequestRef = useRef<number>(0);
 
-  const signSampleIndexRef = useRef<number>(1);
   const speechSampleIndexRef = useRef<number>(1);
   const recognitionTimerRef = useRef<number | null>(null);
   const signingBurstTimerRef = useRef<number | null>(null);
   const speechRecognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
 
   const triggerAvatarSign = useCallback((phrase: string) => {
     setCaptionText(phrase);
@@ -105,7 +108,18 @@ export default function App() {
   }, []);
 
   const stopActiveCapture = useCallback(() => {
+    // Invalidate any in-flight recording or upload.
     composeRequestRef.current += 1;
+
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      try {
+        recorderRef.current.stop(); // onstop sees the changed id and discards the clip
+      } catch {
+        // Ignore stop errors if already ended
+      }
+    }
+    recorderRef.current = null;
+
     if (recognitionTimerRef.current !== null) {
       window.clearTimeout(recognitionTimerRef.current);
       recognitionTimerRef.current = null;
@@ -131,71 +145,133 @@ export default function App() {
     };
   }, [stopActiveCapture]);
 
-  /** Glosses -> backend LLM -> transcript entry, avatar and spoken output. */
-  const handleSignedGlosses = async (glosses: string[], confidence: number) => {
+  /** Backend result -> transcript entry, avatar and spoken output (or a notice). */
+  const handlePredictResult = (result: PredictResult) => {
+    if (result.status === 'success' && result.sentence) {
+      setNotice(null);
+      const { settings: s, language: lang, isMuted: muted } = latestRef.current;
+      const sentence = result.sentence;
+
+      setEntries((prev) => [
+        ...prev,
+        {
+          id: `sign-${Date.now()}`,
+          kind: 'signed',
+          label: 'Recognized from signs',
+          text: sentence,
+          confidence: result.confidence ?? undefined,
+          timestamp: formatCurrentTime(),
+        },
+      ]);
+      triggerAvatarSign(sentence);
+
+      if (s.autoSpeakSigns) {
+        speakText(sentence, { rate: s.speechRate, lang, muted });
+      }
+    } else {
+      // model_not_ready, error, or offline
+      setNotice(result.message);
+    }
+  };
+
+  /** Stop recording normally; the recorder's onstop uploads the clip. */
+  const finishSignRecording = () => {
+    if (recognitionTimerRef.current !== null) {
+      window.clearTimeout(recognitionTimerRef.current);
+      recognitionTimerRef.current = null;
+    }
+    if (recorderRef.current?.state === 'recording') {
+      recorderRef.current.stop();
+    }
+  };
+
+  const startSignRecording = async () => {
     const requestId = ++composeRequestRef.current;
-    const { language: lang, entries: current } = latestRef.current;
 
-    const recentContext = current
-      .filter((entry) => entry.kind !== 'welcome')
-      .slice(-3)
-      .map((entry) => entry.text);
-
-    const { sentence } = await composeSentence(glosses, lang, recentContext);
-
-    // The person cancelled or started another capture while we waited.
-    if (requestId !== composeRequestRef.current || !sentence) return;
-
-    const { settings: currentSettings, language: currentLang, isMuted: muted } =
-      latestRef.current;
-
-    setEntries((prev) => [
-      ...prev,
-      {
-        id: `sign-${Date.now()}`,
-        kind: 'signed',
-        label: 'Recognized from signs',
-        text: sentence,
-        confidence,
-        timestamp: formatCurrentTime(),
-      },
-    ]);
-    triggerAvatarSign(sentence);
-
-    if (currentSettings.autoSpeakSigns) {
-      speakText(sentence, {
-        rate: currentSettings.speechRate,
-        lang: currentLang,
-        muted,
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user' },
+        audio: false,
       });
+
+      // Cancelled while the permission prompt was open.
+      if (requestId !== composeRequestRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
+      // Safari has no webm recording; the backend accepts mp4 too.
+      const mimeType = ['video/webm', 'video/mp4'].find((type) =>
+        MediaRecorder.isTypeSupported(type)
+      );
+      const recorder = new MediaRecorder(
+        stream,
+        mimeType ? { mimeType } : undefined
+      );
+      const chunks: Blob[] = [];
+
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) chunks.push(event.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        if (requestId !== composeRequestRef.current) return; // cancelled
+
+        recorderRef.current = null;
+        setIsListening(false);
+        setShowCameraPreview(false);
+
+        if (chunks.length === 0) {
+          setNotice('No video was captured. Please try again.');
+          return;
+        }
+
+        const type = (recorder.mimeType || 'video/webm').split(';')[0];
+        const result = await predictSign(
+          new Blob(chunks, { type }),
+          latestRef.current.language
+        );
+
+        if (requestId !== composeRequestRef.current) return; // cancelled while uploading
+        handlePredictResult(result);
+      };
+
+      recorderRef.current = recorder;
+      recorder.start();
+
+      // Auto-stop if the person does not tap again.
+      recognitionTimerRef.current = window.setTimeout(
+        finishSignRecording,
+        MAX_RECORDING_MS
+      );
+    } catch {
+      if (requestId !== composeRequestRef.current) return;
+      setIsListening(false);
+      setShowCameraPreview(false);
+      setNotice('Camera access was blocked. Allow the camera and try again.');
     }
   };
 
   const handleToggleListening = () => {
     if (isListening) {
+      // A second tap while signing finishes the clip and sends it.
+      if (role === 'signing' && recorderRef.current?.state === 'recording') {
+        finishSignRecording();
+        return;
+      }
       stopActiveCapture();
       setShowCameraPreview(false);
       return;
     }
 
     setShowErrorBanner(false);
+    setNotice(null);
     setIsListening(true);
 
     if (role === 'signing') {
       setShowCameraPreview(true);
-      // TEMPORARY: simulated detector. Replace with real landmark -> gloss
-      // recognition once the model is trained.
-      recognitionTimerRef.current = window.setTimeout(() => {
-        const sample =
-          SAMPLE_GLOSS_SEQUENCES[
-            signSampleIndexRef.current % SAMPLE_GLOSS_SEQUENCES.length
-          ];
-        signSampleIndexRef.current += 1;
-
-        setIsListening(false);
-        setShowCameraPreview(false);
-        void handleSignedGlosses(sample.glosses, sample.confidence);
-      }, 2400);
+      void startSignRecording();
     } else {
       setShowCameraPreview(false);
       const recognition = createSpeechRecognition(language);
@@ -338,6 +414,7 @@ export default function App() {
 
   const handleSelectConversation = (conversation: PastConversation) => {
     stopActiveCapture();
+    setNotice(null);
     setActiveConversationId(conversation.id);
     setEntries(conversation.entries);
     setCaptionText('Welcome');
@@ -347,6 +424,7 @@ export default function App() {
     stopActiveCapture();
     setShowCameraPreview(false);
     setShowErrorBanner(false);
+    setNotice(null);
     setEntries(INITIAL_TRANSCRIPT);
     setCaptionText('Welcome');
   };
@@ -409,9 +487,27 @@ export default function App() {
             stopActiveCapture();
             setShowCameraPreview(false);
             setShowErrorBanner(false);
+            setNotice(null);
             setRole(nextRole);
           }}
         />
+
+        {/* Backend / camera message */}
+        {notice && (
+          <div
+            role="status"
+            className="mx-auto mt-4 flex max-w-[720px] items-center justify-between gap-3 rounded-[12px] border border-amber-300 bg-[#FEF3C7] px-4 py-3 text-base text-amber-950"
+          >
+            <span>{notice}</span>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="inline-flex min-h-[48px] items-center rounded-[12px] px-3 text-base font-medium underline-offset-4 hover:underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {/* Desktop two-column layout (~65% stage / ~35% transcript), single-column on mobile */}
         <div className="mt-5 grid grid-cols-1 items-start gap-6 lg:grid-cols-[65fr_35fr]">
