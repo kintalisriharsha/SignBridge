@@ -168,8 +168,8 @@ export default function App() {
       if (s.autoSpeakSigns) {
         speakText(sentence, { rate: s.speechRate, lang, muted });
       }
-    } else {
-      // model_not_ready, error, or offline
+    } else if (result.message) {
+      // model_not_ready or error
       setNotice(result.message);
     }
   };
